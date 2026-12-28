@@ -19,8 +19,17 @@ require_once dirname(__FILE__) . '/../../../../core/php/core.inc.php';
 
 
 class unipi extends eqLogic {
+  /**
+   * Protège un argument de ligne de commande.
+   * escapeshellarg() n'est pas utilisé car, selon la locale du serveur, il supprime les caractères accentués.
+   */
+  public static function shellArg($_value) {
+    return "'" . str_replace(array("\0", "'"), array('', "'\\''"), (string) $_value) . "'";
+  }
+
   public static function health() {
     $return = array();
+    $addr = '';
     $deamon_info = self::deamon_info();
     $status = true;
     foreach (eqLogic::byType('unipi') as $unipi) {
@@ -41,7 +50,7 @@ class unipi extends eqLogic {
   }
 
   public static function cron5() {
-    foreach (eqLogic::byType('unipi') as $unipi) {
+    foreach (eqLogic::byType('unipi', true) as $unipi) {
       log::add('unipi', 'debug', 'Vérification de l\'état du Unipi : ' . $unipi->getId());
       unipi::scanDevice($unipi->getConfiguration('addr'));
     }
@@ -59,9 +68,9 @@ class unipi extends eqLogic {
     $service_path = realpath(dirname(__FILE__) . '/../../resources');
 
     foreach ($deamon_info['notlaunched'] as $addr) {
-      $cmd = 'nice -n 19 python**3** ' . $service_path . '/unipi.py ' . $addr . ' ' . $url;
+      $cmd = 'nice -n 19 python3 ' . $service_path . '/unipi.py ' . self::shellArg($addr) . ' ' . self::shellArg($url);
 
-      log::add('unipi', 'debug', 'Lancement démon unipi : ' . $cmd);
+      log::add('unipi', 'debug', 'Lancement démon unipi pour ' . $addr);
       $result = exec('nohup ' . $cmd . ' >> ' . log::getPathToLog('unipi_node') . ' 2>&1 &');
       if (strpos(strtolower($result), 'error') !== false || strpos(strtolower($result), 'traceback') !== false) {
         log::add('unipi', 'error', $result);
@@ -129,7 +138,7 @@ class unipi extends eqLogic {
 
   public function preUpdate() {
     if ($this->getConfiguration('addr') == '') {
-      throw new Exception(__('L\adresse ne peut etre vide',__FILE__));
+      throw new Exception(__('L\'adresse ne peut etre vide',__FILE__));
     }
     //$addr = $this->getConfiguration('addr');
     //unipi::scanDevice( $addr );
@@ -142,16 +151,23 @@ class unipi extends eqLogic {
   public function postSave() {
     $addr = $this->getConfiguration('addr');
     unipi::scanDevice( $addr );
-    unipi::deamon_stop($addr);
+    unipi::deamon_stop();
   }
 
   public static function scanDevice( $addr ) {
     log::add('unipi', 'info', 'Scan de Unipi addr ' . $addr);
     $elogic=self::byLogicalId($addr, 'unipi');
     $devAddr = 'http://' . $addr . '/rest/all';
-    $devResult = file($devAddr);
-    $devList = json_decode($devResult[0]);
+    $devResult = @file_get_contents($devAddr, false, stream_context_create(array('http' => array('timeout' => 10))));
+    $devList = json_decode((string) $devResult);
+    if (!is_object($elogic) || !is_array($devList)) {
+      log::add('unipi', 'error', __('Pas de réponse exploitable de ', __FILE__) . $addr);
+      return;
+    }
     foreach($devList as $device) {
+      if (!isset($device->{'dev'}) || !isset($device->{'circuit'}) || !isset($device->{'value'})) {
+        continue;
+      }
       $cmdId = $device->{'dev'} . $device->{'circuit'};
       $type = $device->{'dev'};
       $number = $device->{'circuit'};
@@ -282,7 +298,10 @@ class unipi extends eqLogic {
     ),
   );
   $context  = stream_context_create($opts);
-  $result = file_get_contents($cmdAddr, false, $context, -1, 40000);
+  $result = @file_get_contents($cmdAddr, false, $context);
+  if ($result === false) {
+    log::add('unipi', 'error', __('Commande non transmise à ', __FILE__) . $unipi);
+  }
 }
 
 public function getInfo($_infos = '') {
